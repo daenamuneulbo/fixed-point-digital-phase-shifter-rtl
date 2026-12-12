@@ -3,36 +3,60 @@ LUT-based Fixed-Point Digital Phase Shifter implemented in Verilog RTL for wirel
 
 **Author:** Jae-won Lee  
 
+---
+
 ## 1. Overview
-This repository implements an **8-bit Signed (Q1.7) LUT-based Digital Phase Shifter** in **Verilog RTL** for wireless communication and MIMO beamforming applications. It rotates a real baseband input signal by 8 discrete phase angles ($0^\circ$ to $315^\circ$ in $45^\circ$ steps) to generate complex I/Q outputs (`out_i`, `out_q`) with 1-clock pipeline latency.
+This repository implements an **8-bit Signed (Q1.7) LUT-based Digital Phase Shifter** in **Verilog RTL** for wireless communication and MIMO beamforming applications. In **Phase 2**, the design is upgraded from 8-step ($45^\circ$) to **16-step ($22.5^\circ$)** phase resolution and incorporates **round-to-nearest compensation (`+0.5 LSB`)** to eliminate 2's complement truncation bias.
 
 ## 2. Background & Motivation
 - Inspired by undergraduate research (**KU-ACE**) on MIMO beamforming systems.
 - Designed to translate theoretical RF/baseband phase-shifting concepts into synthesizable digital hardware using 2's complement fixed-point arithmetic and a Look-Up Table (LUT) architecture.
 
-## 3. Target Architecture (Phase 1)
-- **Data Format:** 8-bit Signed Fixed-Point (**Q1.7**, range `-128` to `+127`, symmetric coefficient clamping at `±127` to prevent overflow)
-- **Phase Resolution:** 8 steps ($0^\circ, 45^\circ, 90^\circ, 135^\circ, 180^\circ, 225^\circ, 270^\circ, 315^\circ$) selected via 3-bit `phase_idx`
-- **Inputs:** `clk`, `rst_n` (active-low), `in_valid`, `phase_idx[2:0]`, `data_in[7:0]` (signed)
-- **Core Pipeline:** Combinational LUT lookup (`cos`/`sin`) $\rightarrow$ $8 \times 8$-bit signed multiplication $\rightarrow$ Arithmetic right-shift scaling (`>>> 7` via bit-slicing `[14:7]`) $\rightarrow$ Registered output stage
-- **Outputs:** `out_valid`, `out_i[7:0]` (signed), `out_q[7:0]` (signed)
+## 3. Architecture & Evolution (Phase 1 $\rightarrow$ Phase 2)
+
+| Feature | Phase 1 (Baseline) | Phase 2 (Current) | Engineering Impact |
+| :--- | :--- | :--- | :--- |
+| **Phase Index (`phase_idx`)** | 3-bit (8 steps, $45^\circ$ resolution) | **4-bit (16 steps, $22.5^\circ$ resolution)** | Doubles beam-steering angular resolution |
+| **Scaling Method** | Direct bit-slicing (`prod[14:7]`, Floor) | **Rounding (`(prod + 16'sd64)[14:7]`)** | Eliminates `-1 LSB` negative floor bias; ensures $\pm$ symmetry |
+| **Data Format** | 8-bit Signed Q1.7 (`±127` clamped) | 8-bit Signed Q1.7 (`±127` clamped) | Prevents overflow during addition & multiplication |
+| **Pipeline Latency** | 1 clock cycle | 1 clock cycle | Maintains deterministic single-cycle throughput |
+
+### Hardware Pipeline Flow (Phase 2)
+1. **Inputs:** `clk`, `rst_n` (active-low async reset), `in_valid`, `phase_idx[3:0]`, `data_in[7:0]` (signed Q1.7)
+2. **Combinational LUT (`always @(*)`):** Maps 4-bit `phase_idx` (`0` to `15`) to 8-bit signed Q1.7 `cos_lut` and `sin_lut` coefficients.
+3. **Fixed-Point Multiplication:** Computes $8 \times 8$-bit signed products (`prod_i`, `prod_q`, 16-bit).
+4. **Rounding & Scaling:** Adds `16'sd64` ($0.5\text{ LSB} = 2^6$) prior to arithmetic right shift (`>>> 7` via `[14:7]` bit-slicing).
+5. **Output Registers (`always @(posedge clk)`):** Synchronizes `out_valid`, `out_i[7:0]`, and `out_q[7:0]` with 1-clock latency.
 
 ## 4. Verification Summary (Icarus Verilog)
-Verified all 8 phase indices with a constant input (`data_in = 100`):
+Verified all 16 phase indices ($0^\circ$ to $337.5^\circ$) with a constant input (`data_in = 100`) at 100 MHz (`10 ns` clock period):
 
-| `phase_idx` | Angle | `cos` (Q1.7) | `sin` (Q1.7) | Expected ($I, Q$) | RTL Output (`out_i`, `out_q`) |
+| `phase_idx` | Angle | `cos_lut` | `sin_lut` | Ideal ($I, Q$) | Phase 2 RTL (`out_i`, `out_q`) |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| `3'b000` | $0^\circ$ | `127` | `0` | `(99.2, 0.0)` | `(99, 0)` |
-| `3'b001` | $45^\circ$ | `90` | `90` | `(70.3, 70.3)` | `(70, 70)` |
-| `3'b010` | $90^\circ$ | `0` | `127` | `(0.0, 99.2)` | `(0, 99)` |
-| `3'b011` | $135^\circ$ | `-90` | `90` | `(-70.3, 70.3)` | `(-71, 70)` |
-| `3'b100` | $180^\circ$ | `-127` | `0` | `(-99.2, 0.0)` | `(-100, 0)` |
-| `3'b101` | $225^\circ$ | `-90` | `-90` | `(-70.3, -70.3)` | `(-71, -71)` |
-| `3'b110` | $270^\circ$ | `0` | `-127` | `(0.0, -99.2)` | `(0, -100)` |
-| `3'b111` | $315^\circ$ | `90` | `-90` | `(70.3, -70.3)` | `(70, -71)` |
+| `4'd0` | $0.0^\circ$ | `127` | `0` | `(99.2, 0.0)` | `(99, 0)` |
+| `4'd1` | $22.5^\circ$ | `117` | `49` | `(91.4, 38.3)` | `(91, 38)` |
+| `4'd2` | $45.0^\circ$ | `90` | `90` | `(70.3, 70.3)` | `(70, 70)` |
+| `4'd3` | $67.5^\circ$ | `49` | `117` | `(38.3, 91.4)` | `(38, 91)` |
+| `4'd4` | $90.0^\circ$ | `0` | `127` | `(0.0, 99.2)` | `(0, 99)` |
+| `4'd5` | $112.5^\circ$ | `-49` | `117` | `(-38.3, 91.4)` | `(-38, 91)` |
+| `4'd6` | $135.0^\circ$ | `-90` | `90` | `(-70.3, 70.3)` | `(-70, 70)` |
+| `4'd7` | $157.5^\circ$ | `-117` | `49` | `(-91.4, 38.3)` | `(-91, 38)` |
+| `4'd8` | $180.0^\circ$ | `-127` | `0` | `(-99.2, 0.0)` | `(-99, 0)` |
+| `4'd9` | $202.5^\circ$ | `-117` | `-49` | `(-91.4, -38.3)` | `(-91, -38)` |
+| `4'd10` | $225.0^\circ$ | `-90` | `-90` | `(-70.3, -70.3)` | `(-70, -70)` |
+| `4'd11` | $247.5^\circ$ | `-49` | `-117` | `(-38.3, -91.4)` | `(-38, -91)` |
+| `4'd12` | $270.0^\circ$ | `0` | `-127` | `(0.0, -99.2)` | `(0, -99)` |
+| `4'd13` | $292.5^\circ$ | `49` | `-117` | `(38.3, -91.4)` | `(38, -91)` |
+| `4'd14` | $315.0^\circ$ | `90` | `-90` | `(70.3, -70.3)` | `(70, -70)` |
+| `4'd15` | $337.5^\circ$ | `117` | `-49` | `(91.4, -38.3)` | `(91, -38)` |
 
-> **Design Note:** Negative outputs exhibit a `-1 LSB` floor offset due to 2's complement truncation during bit-slicing (`[14:7]`). Rounding compensation (`+64` before shift) and complex I/Q input support are planned for Phase 2.
+> **Key Improvement Verified:** Unlike Phase 1 (where $135^\circ$ and $180^\circ$ produced `-71` and `-100` due to 2's complement floor truncation), adding `16'sd64` before bit-slicing yields exact symmetric magnitudes (`±70`, `±99`, `±91`, `±38`) across all four quadrants.
 
 ## 5. Directory Structure
-- `rtl/` : Synthesizable Verilog RTL source files (`phase_shifter.v`)
-- `tb/` : Testbenches for functional simulation (`tb_phase_shifter.v`)
+```text
+fixed-point-digital-phase-shifter-rtl/
+├── rtl/
+│   └── phase_shifter.v       # 16-step Q1.7 phase shifter with rounding
+├── tb/
+│   └── tb_phase_shifter.v    # 16-phase sweep verification testbench
+└── README.md
