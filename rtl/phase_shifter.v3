@@ -1,0 +1,117 @@
+`timescale 1ns/1ps
+
+module phase_shifter (
+    input  wire              clk,
+    input  wire              rst_n,
+    input  wire              in_valid,
+    input  wire        [3:0] phase_idx, // 4-bit: 16-step (22.5 deg resolution)
+    input  wire signed [7:0] in_i,      // Q1.7 signed In-phase input
+    input  wire signed [7:0] in_q,      // Q1.7 signed Quadrature input
+    output reg               out_valid,
+    output reg  signed [7:0] out_i,     // Q1.7 signed In-phase output
+    output reg  signed [7:0] out_q      // Q1.7 signed Quadrature output
+);
+
+    // ---------------------------------------------------------
+    // Stage 0: Combinational LUT (16-step, 22.5 deg resolution)
+    // ---------------------------------------------------------
+    reg signed [7:0] cos_lut;
+    reg signed [7:0] sin_lut;
+
+    always @(*) begin
+        case (phase_idx)
+            4'd0:  begin cos_lut =  8'sd127; sin_lut =  8'sd0;   end //   0.0 deg
+            4'd1:  begin cos_lut =  8'sd117; sin_lut =  8'sd49;  end //  22.5 deg
+            4'd2:  begin cos_lut =  8'sd90;  sin_lut =  8'sd90;  end //  45.0 deg
+            4'd3:  begin cos_lut =  8'sd49;  sin_lut =  8'sd117; end //  67.5 deg
+            4'd4:  begin cos_lut =  8'sd0;   sin_lut =  8'sd127; end //  90.0 deg
+            4'd5:  begin cos_lut = -8'sd49;  sin_lut =  8'sd117; end // 112.5 deg
+            4'd6:  begin cos_lut = -8'sd90;  sin_lut =  8'sd90;  end // 135.0 deg
+            4'd7:  begin cos_lut = -8'sd117; sin_lut =  8'sd49;  end // 157.5 deg
+            4'd8:  begin cos_lut = -8'sd127; sin_lut =  8'sd0;   end // 180.0 deg
+            4'd9:  begin cos_lut = -8'sd117; sin_lut = -8'sd49;  end // 202.5 deg
+            4'd10: begin cos_lut = -8'sd90;  sin_lut = -8'sd90;  end // 225.0 deg
+            4'd11: begin cos_lut = -8'sd49;  sin_lut = -8'sd117; end // 247.5 deg
+            4'd12: begin cos_lut =  8'sd0;   sin_lut = -8'sd127; end // 270.0 deg
+            4'd13: begin cos_lut =  8'sd49;  sin_lut = -8'sd117; end // 292.5 deg
+            4'd14: begin cos_lut =  8'sd90;  sin_lut = -8'sd90;  end // 315.0 deg
+            4'd15: begin cos_lut =  8'sd117; sin_lut = -8'sd49;  end // 337.5 deg
+            default: begin cos_lut = 8'sd0;  sin_lut =  8'sd0;   end
+        endcase
+    end
+
+    // ---------------------------------------------------------
+    // Stage 1: Complex Multiplication Pipeline Registers
+    // ---------------------------------------------------------
+    reg               vld_s1;
+    reg signed [15:0] p_icos;
+    reg signed [15:0] p_qsin;
+    reg signed [15:0] p_isin;
+    reg signed [15:0] p_qcos;
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            vld_s1 <= 1'b0;
+            p_icos <= 16'sd0;
+            p_qsin <= 16'sd0;
+            p_isin <= 16'sd0;
+            p_qcos <= 16'sd0;
+        end else begin
+            vld_s1 <= in_valid;
+            if (in_valid) begin
+                p_icos <= in_i * cos_lut;
+                p_qsin <= in_q * sin_lut;
+                p_isin <= in_i * sin_lut;
+                p_qcos <= in_q * cos_lut;
+            end else begin
+                p_icos <= 16'sd0;
+                p_qsin <= 16'sd0;
+                p_isin <= 16'sd0;
+                p_qcos <= 16'sd0;
+            end
+        end
+    end
+
+    // ---------------------------------------------------------
+    // Stage 2: Add/Sub, +0.5 LSB Rounding, Scaling & Saturation
+    // ---------------------------------------------------------
+    wire signed [16:0] sum_i   = p_icos - p_qsin + 17'sd64;
+    wire signed [16:0] sum_q   = p_isin + p_qcos + 17'sd64;
+
+    // Arithmetic right shift by 7 (>>> 7) -> 10-bit signed value
+    wire signed [9:0]  shift_i = sum_i[16:7];
+    wire signed [9:0]  shift_q = sum_q[16:7];
+
+    // Saturation to 8-bit signed range [-128, +127]
+    reg signed [7:0] sat_i;
+    reg signed [7:0] sat_q;
+
+    always @(*) begin
+        if (shift_i > 10'sd127)       sat_i =  8'sd127;
+        else if (shift_i < -10'sd128) sat_i = -8'sd128;
+        else                          sat_i = shift_i[7:0];
+
+        if (shift_q > 10'sd127)       sat_q =  8'sd127;
+        else if (shift_q < -10'sd128) sat_q = -8'sd128;
+        else                          sat_q = shift_q[7:0];
+    end
+
+    // Final Output Registers
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            out_valid <= 1'b0;
+            out_i     <= 8'sd0;
+            out_q     <= 8'sd0;
+        end else begin
+            out_valid <= vld_s1;
+            if (vld_s1) begin
+                out_i <= sat_i;
+                out_q <= sat_q;
+            end else begin
+                out_i <= 8'sd0;
+                out_q <= 8'sd0;
+            end
+        end
+    end
+
+endmodule
