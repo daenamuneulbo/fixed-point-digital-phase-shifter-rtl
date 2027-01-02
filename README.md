@@ -45,7 +45,7 @@ ch3 (I, Q, idx) ──▶ [ phase_shifter #3 ] ──┘
 ```
 
 ### 4.2 Mathematical Formulation
-Each channel rotates its complex baseband input by $\theta_k = \text{phase\_idx}_k \times 22.5^\circ$, and the adder tree coherently sums all 4 channels:
+Each channel rotates its complex baseband input by $\theta_k = p_k \times 22.5^\circ$ (where $p_k$ is `phase_idx_k`), and the adder tree coherently sums all 4 channels:
 
 $$y[n] = \sum_{k=0}^{3} (I_k + jQ_k)(\cos\theta_k + j\sin\theta_k)$$
 
